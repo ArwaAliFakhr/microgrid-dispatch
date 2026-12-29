@@ -23,8 +23,15 @@ ETA_C, ETA_D = 0.95, 0.95
 DEMAND = np.array([220, 215, 210, 210, 215, 230, 350, 480, 540, 560, 565, 560,
                    520, 550, 555, 545, 540, 530, 520, 515, 505, 480, 380, 280], float)
 
-# Approximate Nile Delta (Tanta) PV profile: (sunrise, sunset, kWh/kWp/day), local clock.
-SEASONS = {"summer": (6, 20, 6.4), "winter": (7, 17, 3.7), "mid": (6, 19, 5.4)}
+# Daylight window (sunrise, sunset, local clock) and seasonal factor on the average daily yield.
+SEASONS = {"summer": (6, 20, 1.25), "mid": (6, 19, 1.05), "winter": (7, 17, 0.70)}
+
+# Annual PV yield (kWh per kWp per year). Cairo region 1,750 is the anchor; Alexandria and
+# Aswan are scaled with NASA POWER-based ratios; the other cities are interpolated estimates.
+CITIES = {"ramadan": 1750, "october": 1750, "sadat": 1740, "mahalla": 1740,
+          "borg": 1715, "sokhna": 1800, "assiut": 1850, "aswan": 1945}
+
+DIESEL_EF = 2.689  # kg CO2 per litre of diesel
 
 # EgyptERA industrial tariff from April 2026, EGP per kWh by connection voltage.
 VOLT = {"lv": 2.74, "mv": 2.55, "hv": 2.05, "ehv": 1.89}
@@ -32,8 +39,9 @@ VOLT = {"lv": 2.74, "mv": 2.55, "hv": 2.05, "ehv": 1.89}
 C_SOLAR, C_GRID, C_DIESEL, C_BATT = "#f5b301", "#4a7bd0", "#7a7a7a", "#3aa36b"
 
 
-def solar_profile(season, kwp):
-    rise, sset, daily = SEASONS[season]
+def solar_profile(season, kwp, annual_yield):
+    rise, sset, factor = SEASONS[season]
+    daily = annual_yield / 365 * factor
     h = HOURS + 0.5
     inside = (h > rise) & (h < sset)
     shape = np.where(inside, np.clip(np.sin(np.pi * (h - rise) / (sset - rise)), 0, None) ** 1.5, 0.0)
@@ -103,6 +111,30 @@ S = {
         subtitle="The cheapest 24-hour plan for meeting a factory's demand with rooftop solar, a "
                  "battery, the Egyptian grid and a backup diesel generator. All prices are in "
                  "Egyptian pounds (EGP). Change a setting on the left and the plan re-solves instantly.",
+        sec_loc="Location", city="Industrial city",
+        city_names=dict(ramadan="10th of Ramadan City (Sharqia)", october="6th of October City (Giza)",
+                        sadat="Sadat City (Menoufia)", mahalla="El Mahalla El Kubra (Gharbia)",
+                        borg="Borg El Arab (Alexandria)", sokhna="Ain Sokhna (Suez)",
+                        assiut="Assiut Industrial Zone", aswan="Aswan"),
+        yield_cap="Solar yield here: {:,.0f} kWh per kWp per year",
+        sec_inv="Investment", pv_capex="Solar cost (EGP per kWp)", batt_capex="Battery cost (EGP per kWh)",
+        life="Analysis period (years)", sec_co2="Emissions", ef="Grid emission factor (kg CO₂ per kWh)",
+        k_payback="Simple payback", k_annual="Annual saving", k_co2="CO₂ avoided per year",
+        k_roi="Return over {} years", years="{:.1f} years", never="more than {} years",
+        co2_delta="{:.1f}% of grid-only emissions", inv_head="Investment and payback",
+        co2_head="Carbon emissions",
+        pay_cols=["Component", "Investment (EGP)", "Annual saving (EGP)", "Simple payback"],
+        comp_solar="Solar", comp_batt="Battery", comp_total="Solar and battery",
+        cash_title="Cumulative net cash flow", x_years="Years", y_cum="Cumulative net cash (EGP)",
+        co2_title="Annual CO₂ emissions", y_tonnes="Tonnes of CO₂ per year",
+        co2_cases=["Grid only", "Solar, no battery", "Solar and battery"],
+        co2_line="Solar and battery avoid **{t:,.0f} tonnes** of CO₂ per year ({p:.1f}% of the grid-only emissions).",
+        inv_note="Annual figures average three representative days (summer, spring and autumn, winter), "
+                 "each counted for a third of the year. Simple payback ignores financing, tariff increases, "
+                 "maintenance and battery replacement.",
+        batt_never="With the current tariff the battery does not pay for itself within the analysis period. "
+                   "Try the time-of-use scenario, a weaker grid limit or a bigger solar plant.",
+        na="Annual results are not available for these settings.",
         settings="Settings", reset="Reset to defaults", language="Language / اللغة",
         sec_factory="Factory", demand_pct="Demand (% of baseline)",
         upload="Upload hourly demand (CSV, 24 values in kW)",
@@ -131,7 +163,7 @@ S = {
         flat_note="With a flat tariff every hour costs the same, so the exact discharge hours are one of several equally cheap options. What matters is how much surplus solar the battery captures.",
         gridonly="Grid-only cost (no solar, no battery): **{g}**. Solar and battery together "
                  "save **{s}** per day ({p:.1f}%).",
-        tabs=["Schedule", "What-if sweeps", "Hourly data", "Sources and assumptions"],
+        tabs=["Schedule", "Investment and CO₂", "What-if sweeps", "Hourly data", "Sources and assumptions"],
         ch_title="Where each hour's energy comes from", n_solar="Solar", n_grid="Grid",
         n_diesel="Diesel", n_dis="Battery discharge", n_dem="Demand + battery charging",
         y_kwh="kWh per hour", soc_title="Battery state of charge", soc_min="Minimum (20%)",
@@ -156,7 +188,13 @@ S = {
 
 **Diesel.** 22.50 EGP per litre, set by Egypt's Automatic Fuel Pricing Committee on 9–10 December 2026. The default fuel use of 0.28 litres per kWh is a typical assumption for a diesel generator, so fuel cost is about 6.30 EGP per kWh.
 
-**Solar.** An approximate Nile Delta (Tanta) daily profile scaled to a typical yield per kWp for each season. Check exact values for your site with PVGIS.
+**Solar and location.** Annual yields are in kWh per kWp per year. The Cairo-region value of 1,750 sits inside the 1,600–1,850 range reported for rooftop plants around Greater Cairo, and is used for 10th of Ramadan and 6th of October. Alexandria (1,715) and Aswan (1,945) are scaled from NASA POWER-based ratios of about −2% and +11% against Cairo. Sadat City, El Mahalla, Ain Sokhna and Assiut are interpolated estimates. Seasonal days apply factors of 1.25 (summer), 1.05 (spring and autumn) and 0.70 (winter) to the average daily yield. Check exact values for your site with PVGIS.
+
+**Investment.** The default solar cost of EGP 25,000 per kWp is the middle of the EGP 20,000–30,000 per kW range reported in 2026 for industrial rooftop plants of 500 kW and above. The battery default of EGP 10,000 per kWh is about $185 per kWh, near the low end of the $180–300 per kWh reported for installed commercial LFP systems. Both depend on the exchange rate, so replace them with a real quotation.
+
+**Emissions.** Grid factor 0.559 kg CO₂e per kWh, the 2025 grid average for Egypt from Ember. A 2023 UNFCCC-based national value is 0.533. Diesel is 2.689 kg CO₂ per litre, which at 0.28 litres per kWh is about 0.75 kg per kWh.
+
+**Payback.** Simple payback is the investment divided by the annual saving compared with buying everything from the grid.
 
 **Factory demand.** An illustrative two-shift factory (about 10,275 kWh per day, peak 565 kW). Upload your own 24 hourly values to replace it.
 
@@ -169,6 +207,30 @@ Prices change often. Update the sidebar values if a newer tariff or fuel price a
         subtitle="أرخص خطة لمدة 24 ساعة لتغطية احتياج المصنع من الكهرباء باستخدام الطاقة الشمسية "
                  "على الأسطح والبطارية والشبكة المصرية ومولد ديزل احتياطي. جميع الأسعار بالجنيه "
                  "المصري. غيّر أي إعداد من القائمة الجانبية وستُحسب الخطة فورًا.",
+        sec_loc="الموقع", city="المدينة الصناعية",
+        city_names=dict(ramadan="مدينة العاشر من رمضان (الشرقية)", october="مدينة 6 أكتوبر (الجيزة)",
+                        sadat="مدينة السادات (المنوفية)", mahalla="المحلة الكبرى (الغربية)",
+                        borg="برج العرب (الإسكندرية)", sokhna="العين السخنة (السويس)",
+                        assiut="المنطقة الصناعية بأسيوط", aswan="أسوان"),
+        yield_cap="إنتاج الطاقة الشمسية هنا: {:,.0f} ك.و.س لكل ك.و ذروة سنويًا",
+        sec_inv="الاستثمار", pv_capex="تكلفة الطاقة الشمسية (جنيه لكل ك.و ذروة)",
+        batt_capex="تكلفة البطارية (جنيه لكل ك.و.س)", life="فترة التحليل (سنوات)",
+        sec_co2="الانبعاثات", ef="معامل انبعاثات الشبكة (كجم CO₂ لكل ك.و.س)",
+        k_payback="فترة الاسترداد البسيطة", k_annual="التوفير السنوي", k_co2="الانبعاثات المتجنَّبة سنويًا",
+        k_roi="العائد خلال {} سنة", years="{:.1f} سنة", never="أكثر من {} سنة",
+        co2_delta="{:.1f}% من انبعاثات الشبكة فقط", inv_head="الاستثمار والاسترداد",
+        co2_head="الانبعاثات الكربونية",
+        pay_cols=["المكوّن", "الاستثمار (جنيه)", "التوفير السنوي (جنيه)", "فترة الاسترداد البسيطة"],
+        comp_solar="الطاقة الشمسية", comp_batt="البطارية", comp_total="الطاقة الشمسية والبطارية",
+        cash_title="صافي التدفق النقدي التراكمي", x_years="السنوات", y_cum="صافي النقد التراكمي (جنيه)",
+        co2_title="انبعاثات ثاني أكسيد الكربون السنوية", y_tonnes="طن CO₂ سنويًا",
+        co2_cases=["الشبكة فقط", "شمسية بدون بطارية", "شمسية وبطارية"],
+        co2_line="الطاقة الشمسية والبطارية تتجنبان **{t:,.0f} طن** من ثاني أكسيد الكربون سنويًا ({p:.1f}% من انبعاثات الشبكة فقط).",
+        inv_note="الأرقام السنوية هي متوسط ثلاثة أيام نموذجية (صيف وربيع وخريف وشتاء)، كل يوم يمثل ثلث السنة. "
+                 "فترة الاسترداد البسيطة لا تشمل التمويل أو زيادات التعريفة أو الصيانة أو استبدال البطارية.",
+        batt_never="مع التعريفة الحالية لا تسترد البطارية تكلفتها خلال فترة التحليل. جرّب سيناريو التسعير حسب "
+                   "وقت الاستخدام أو حدًا أضعف للشبكة أو محطة شمسية أكبر.",
+        na="النتائج السنوية غير متاحة بهذه الإعدادات.",
         settings="الإعدادات", reset="إعادة الضبط", language="Language / اللغة",
         sec_factory="المصنع", demand_pct="الاحتياج (% من الأساس)",
         upload="ارفع احتياج المصنع بالساعة (CSV، 24 قيمة بالك.و)",
@@ -197,7 +259,7 @@ Prices change often. Update the sidebar values if a newer tariff or fuel price a
         flat_note="مع التعريفة الثابتة تتساوى تكلفة كل الساعات، لذلك تكون ساعات التفريغ بالتحديد واحدة من عدة خيارات متساوية في التكلفة. المهم هو كمية الطاقة الشمسية الزائدة التي تلتقطها البطارية.",
         gridonly="التكلفة بالشبكة فقط (بدون طاقة شمسية وبدون بطارية): **{g}**. الطاقة الشمسية "
                  "والبطارية معًا توفران **{s}** يوميًا ({p:.1f}%).",
-        tabs=["الجدول", "سيناريوهات", "البيانات بالساعة", "المصادر والافتراضات"],
+        tabs=["الجدول", "الاستثمار وCO₂", "سيناريوهات", "البيانات بالساعة", "المصادر والافتراضات"],
         ch_title="مصدر الطاقة في كل ساعة", n_solar="شمسية", n_grid="الشبكة",
         n_diesel="ديزل", n_dis="تفريغ البطارية", n_dem="الاحتياج + شحن البطارية",
         y_kwh="ك.و.س لكل ساعة", soc_title="مستوى شحن البطارية", soc_min="الحد الأدنى (20%)",
@@ -223,7 +285,13 @@ Prices change often. Update the sidebar values if a newer tariff or fuel price a
 
 **الديزل.** 22.50 جنيه للتر، حسب لجنة التسعير التلقائي للمنتجات البترولية في 9–10 ديسمبر 2026. استهلاك الوقود الافتراضي 0.28 لتر لكل ك.و.س افتراض شائع لمولدات الديزل، فتكون تكلفة الوقود حوالي 6.30 جنيه لكل ك.و.س.
 
-**الطاقة الشمسية.** منحنى يومي تقريبي لدلتا النيل (طنطا) مضبوط على إنتاج نموذجي لكل ك.و ذروة في كل موسم. تحقق من القيم الدقيقة لموقعك عبر PVGIS.
+**الطاقة الشمسية والموقع.** الإنتاج السنوي بالك.و.س لكل ك.و ذروة في السنة. قيمة منطقة القاهرة 1,750 تقع داخل النطاق 1,600–1,850 المنشور لمحطات الأسطح حول القاهرة الكبرى، وتُستخدم للعاشر من رمضان و6 أكتوبر. الإسكندرية (1,715) وأسوان (1,945) مضبوطتان بنسب مبنية على بيانات NASA POWER (حوالي −2% و+11% مقارنة بالقاهرة). مدينة السادات والمحلة والعين السخنة وأسيوط قيم تقديرية بالاستيفاء. الأيام الموسمية تطبق معاملات 1.25 (صيف) و1.05 (ربيع وخريف) و0.70 (شتاء) على متوسط الإنتاج اليومي. تحقق من القيم الدقيقة لموقعك عبر PVGIS.
+
+**الاستثمار.** تكلفة الطاقة الشمسية الافتراضية 25,000 جنيه لكل ك.و ذروة، وهي منتصف النطاق 20,000–30,000 جنيه لكل ك.و المنشور في 2026 لمحطات الأسطح الصناعية من 500 ك.و فأكثر. تكلفة البطارية الافتراضية 10,000 جنيه لكل ك.و.س (حوالي 185 دولارًا) قرب الحد الأدنى من 180–300 دولار لكل ك.و.س للأنظمة التجارية المركّبة. كلاهما يتأثر بسعر الصرف، فاستبدلهما بعرض سعر حقيقي.
+
+**الانبعاثات.** معامل الشبكة 0.559 كجم CO₂e لكل ك.و.س، متوسط الشبكة المصرية في 2025 حسب Ember. قيمة وطنية مبنية على UNFCCC لعام 2023 هي 0.533. الديزل 2.689 كجم CO₂ للتر، أي حوالي 0.75 كجم لكل ك.و.س عند 0.28 لتر لكل ك.و.س.
+
+**الاسترداد.** فترة الاسترداد البسيطة هي الاستثمار مقسومًا على التوفير السنوي مقارنة بشراء كل الطاقة من الشبكة.
 
 **احتياج المصنع.** مصنع توضيحي بورديتين (حوالي 10,275 ك.و.س يوميًا وذروة 565 ك.و). ارفع 24 قيمة بالساعة من مصنعك لاستبداله.
 
@@ -238,7 +306,8 @@ Prices change often. Update the sidebar values if a newer tariff or fuel price a
 # ----------------------------------------------------------------------------
 DEFAULTS = dict(demand_pct=100, pv=800, season="summer", cap=1000, p_max=250, wear=0.5,
                 dg_max=250, diesel_l=22.5, sfc=0.28, volt="mv", g_max=650,
-                tou=False, peak_start=18, peak_mult=1.4)
+                tou=False, peak_start=18, peak_mult=1.4,
+                city="ramadan", pv_capex=25000, batt_capex=10000, life=20, ef=0.559)
 st.session_state.setdefault("lang", "en")
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
@@ -261,6 +330,11 @@ with st.sidebar:
     st.subheader(L["sec_factory"])
     demand_pct = st.slider(L["demand_pct"], 50, 150, step=5, key="demand_pct")
     up = st.file_uploader(L["upload"], type=["csv"])
+
+    st.subheader(L["sec_loc"])
+    city = st.selectbox(L["city"], list(CITIES), key="city",
+                        format_func=lambda k: L["city_names"][k])
+    st.caption(L["yield_cap"].format(CITIES[city]))
 
     st.subheader(L["sec_pv"])
     pv = st.slider(L["pv_kwp"], 0, 2000, step=50, key="pv")
@@ -291,6 +365,14 @@ with st.sidebar:
     else:
         peak_start, peak_mult = st.session_state["peak_start"], st.session_state["peak_mult"]
 
+    st.subheader(L["sec_inv"])
+    pv_capex = st.slider(L["pv_capex"], 10000, 40000, step=500, key="pv_capex")
+    batt_capex = st.slider(L["batt_capex"], 3000, 25000, step=500, key="batt_capex")
+    life = st.slider(L["life"], 5, 30, key="life")
+
+    st.subheader(L["sec_co2"])
+    ef = st.slider(L["ef"], 0.30, 0.70, step=0.001, key="ef", format="%.3f")
+
 if AR:
     st.markdown("""<style>
     @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
@@ -313,7 +395,8 @@ if up is not None:
         st.sidebar.error(L["upload_bad"])
 
 demand = base_demand * demand_pct / 100
-solar = solar_profile(season, pv)
+ay = CITIES[city]
+solar = solar_profile(season, pv, ay)
 base_price = VOLT[volt]
 price = make_price(base_price, tou, peak_start, peak_mult)
 
@@ -390,9 +473,55 @@ if gridonly is not None and gridonly["cost"] > 0:
                                      p=100 * tot / gridonly["cost"]))
 
 # ----------------------------------------------------------------------------
+# Annual economics and emissions (average of three representative days)
+# ----------------------------------------------------------------------------
+def annual(pv_kwp, battery):
+    tot = dict(cost=0.0, grid=0.0, diesel=0.0)
+    for sname in SEASONS:
+        r = run(solar=solar_profile(sname, pv_kwp, ay), battery=battery)
+        if r is None:
+            return None
+        tot["cost"] += r["cost"]; tot["grid"] += r["g"].sum(); tot["diesel"] += r["d"].sum()
+    k = 365 / len(SEASONS)
+    return {key: v * k for key, v in tot.items()}
+
+
+def tonnes(a):
+    return (a["grid"] * ef + a["diesel"] * sfc * DIESEL_EF) / 1000
+
+
+def pay_text(inv, sav):
+    if inv <= 0:
+        return "–"
+    if sav <= 0 or inv / sav > life:
+        return L["never"].format(life)
+    return L["years"].format(inv / sav)
+
+
+a_grid, a_solar, a_both = annual(0, False), annual(pv, False), annual(pv, True)
+annual_ok = None not in (a_grid, a_solar, a_both) and a_grid["cost"] > 0
+if annual_ok:
+    inv_pv = pv * pv_capex
+    inv_batt = cap * batt_capex
+    inv_tot = inv_pv + inv_batt
+    sav_solar = a_grid["cost"] - a_solar["cost"]
+    sav_batt = a_solar["cost"] - a_both["cost"]
+    sav_tot = a_grid["cost"] - a_both["cost"]
+    t_grid, t_solar, t_both = tonnes(a_grid), tonnes(a_solar), tonnes(a_both)
+    avoided = t_grid - t_both
+    roi = (sav_tot * life - inv_tot) / inv_tot * 100 if inv_tot > 0 else 0.0
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(L["k_payback"], pay_text(inv_tot, sav_tot))
+    m2.metric(L["k_annual"], money(sav_tot))
+    m3.metric(L["k_co2"], f"{avoided:,.0f} t",
+              delta=L["co2_delta"].format(100 * avoided / t_grid) if t_grid > 0 else None,
+              delta_color="off")
+    m4.metric(L["k_roi"].format(life), f"{roi:+,.0f}%")
+
+# ----------------------------------------------------------------------------
 # Tabs
 # ----------------------------------------------------------------------------
-tab_plan, tab_sens, tab_data, tab_src = st.tabs(L["tabs"])
+tab_plan, tab_inv, tab_sens, tab_data, tab_src = st.tabs(L["tabs"])
 
 with tab_plan:
     x = [f"{h:02d}:00" for h in HOURS]
@@ -434,6 +563,41 @@ with tab_plan:
         st.plotly_chart(f3, width="stretch")
 
 
+with tab_inv:
+    if not annual_ok:
+        st.info(L["na"])
+    else:
+        st.subheader(L["inv_head"])
+        rows = [
+            [L["comp_solar"], f"{inv_pv:,.0f}", f"{sav_solar:,.0f}", pay_text(inv_pv, sav_solar)],
+            [L["comp_batt"], f"{inv_batt:,.0f}", f"{sav_batt:,.0f}", pay_text(inv_batt, sav_batt)],
+            [L["comp_total"], f"{inv_tot:,.0f}", f"{sav_tot:,.0f}", pay_text(inv_tot, sav_tot)],
+        ]
+        st.dataframe(pd.DataFrame(rows, columns=L["pay_cols"]), hide_index=True)
+        if cap > 0 and (sav_batt <= 0 or inv_batt / sav_batt > life):
+            st.info(L["batt_never"])
+        yrs = list(range(0, life + 1))
+        fc = go.Figure()
+        fc.add_scatter(x=yrs, y=[-inv_tot + sav_tot * y for y in yrs], mode="lines",
+                       name=L["comp_total"], line=dict(color=C_BATT, width=3))
+        fc.add_scatter(x=yrs, y=[-inv_pv + sav_solar * y for y in yrs], mode="lines",
+                       name=L["comp_solar"], line=dict(color=C_SOLAR, width=3))
+        fc.add_hline(y=0, line_color="black", line_width=1)
+        fc.update_layout(height=340, title=L["cash_title"], xaxis_title=L["x_years"],
+                         yaxis_title=L["y_cum"], margin=dict(t=40, b=10, l=10, r=10),
+                         legend=dict(orientation="h", y=-0.25))
+        st.plotly_chart(fc, width="stretch")
+
+        st.subheader(L["co2_head"])
+        st.markdown(L["co2_line"].format(t=avoided, p=100 * avoided / t_grid if t_grid > 0 else 0))
+        fe = go.Figure(go.Bar(x=L["co2_cases"], y=[t_grid, t_solar, t_both],
+                              marker_color=[C_GRID, C_SOLAR, C_BATT]))
+        fe.update_layout(height=320, title=L["co2_title"], yaxis_title=L["y_tonnes"],
+                         margin=dict(t=40, b=10, l=10, r=10))
+        st.plotly_chart(fe, width="stretch")
+        st.caption(L["inv_note"])
+
+
 def sweep_chart(title, xs, series, xtitle):
     fig = go.Figure()
     for name, ys, color in series:
@@ -461,8 +625,8 @@ with tab_sens:
         pvs = [0, 200, 400, 600, 800, 1000, 1200, 1500]
         st.plotly_chart(sweep_chart(
             L["sw_pv"], pvs,
-            [(L["w_batt"], [cost_of(run(solar=solar_profile(season, v))) for v in pvs], C_BATT),
-             (L["n_batt"], [cost_of(run(solar=solar_profile(season, v), battery=False))
+            [(L["w_batt"], [cost_of(run(solar=solar_profile(season, v, ay))) for v in pvs], C_BATT),
+             (L["n_batt"], [cost_of(run(solar=solar_profile(season, v, ay), battery=False))
                             for v in pvs], C_DIESEL)], L["x_pv"]), width="stretch")
     c3, c4 = st.columns(2)
     with c3:
